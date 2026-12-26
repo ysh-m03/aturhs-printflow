@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="hi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aturhs PrintFlow: dukaan</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<h1>Aturhs PrintFlow</h1>
+<p class="tag">Scan. Upload. Print.</p>
+<div class="card"><div id="qr"></div><p id="status" role="status">Shuru ho raha hai…</p><p class="name" id="link"></p></div>
+<div id="queue"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const MAX = 25 * 1024 * 1024, CHUNK = 16000;
+const TYPES = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
+let shopId = localStorage.getItem('s2pShop');
+if (!shopId) {
+  shopId = 's2p-' + [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
+  localStorage.setItem('s2pShop', shopId);
+}
+const url = new URL('index.html', location.href).href.split('#')[0] + '#shop=' + shopId;
+new QRCode($('qr'), { text: url, width: 220, height: 220 });
+$('link').textContent = url;
+let token = 0;
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  e.textContent = text; if (cls) e.className = cls;
+  return e;
+}
+function addJob(job) {
+  const blob = new Blob(job.parts, { type: TYPES[job.ext] });
+  const href = URL.createObjectURL(blob);
+  const card = el('div', '', 'card');
+  const open = el('button', 'Kholein (phir Ctrl+P)');
+  const del = el('button', 'Ho gaya, delete karein', 'del');
+  open.onclick = () => window.open(href);
+  del.onclick = () => { URL.revokeObjectURL(href); card.remove(); };
+  card.append(el('div', `Token ${++token}: ${job.who || 'Naam nahi'}`), el('div', job.name, 'name'), open, del);
+  $('queue').append(card);
+  document.title = `(${token}) Nayi file`;
+}
+
+function start() {
+  const peer = new Peer(shopId);
+  peer.on('open', () => $('status').textContent = 'Taiyar. Customer ye QR scan kare.');
+  peer.on('disconnected', () => { if (!peer.destroyed) setTimeout(() => peer.reconnect(), 3000); });
+  peer.on('error', e => {
+    $('status').textContent = 'Connection dikkat: ' + e.type + '. Dobara koshish ho rahi hai.';
+    if (e.type === 'unavailable-id' || e.type === 'network') { peer.destroy(); setTimeout(start, 5000); }
+  });
+  peer.on('connection', conn => {
+    const jobs = {};
+    conn.on('data', m => {
+      if (m.type === 'start') {
+        const ext = String(m.name).split('.').pop().toLowerCase();
+        if (!TYPES[ext] || !(m.size > 0 && m.size <= MAX) || m.total !== Math.ceil(m.size / CHUNK)) return conn.close();
+        jobs[m.id] = { name: String(m.name).slice(0, 120), who: String(m.who).slice(0, 40), ext, total: m.total, parts: [], count: 0 };
+      } else if (m.type === 'chunk') {
+        const j = jobs[m.id];
+        if (!j || !(m.i >= 0 && m.i < j.total) || j.parts[m.i] || m.data.byteLength > CHUNK) return;
+        j.parts[m.i] = m.data;
+        if (++j.count === j.total) { addJob(j); delete jobs[m.id]; conn.send({ type: 'got' }); }
+      }
+    });
+  });
+}
+start();
+</script>
+</body></html>

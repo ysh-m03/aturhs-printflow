@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="hi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aturhs PrintFlow: file bhejein</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<h1>Aturhs PrintFlow</h1>
+<p class="tag">Scan. Upload. Print.</p>
+<h2>Print ke liye file bhejein</h2>
+<div class="card">
+  <input id="who" placeholder="Aapka naam" maxlength="40">
+  <input id="files" type="file" accept=".pdf,.jpg,.jpeg,.png" multiple>
+  <button id="send" disabled>Dukaan se jud rahe hain…</button>
+  <progress id="bar" value="0" max="1" hidden></progress>
+  <p id="status" role="status"></p>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const shop = new URLSearchParams(location.hash.slice(1)).get('shop');
+const MAX = 25 * 1024 * 1024, CHUNK = 16000;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let conn, waiting;
+
+function say(t) { $('status').textContent = t; }
+function offline() {
+  $('send').disabled = true;
+  $('send').textContent = 'Dukaan se connection nahi';
+  say('Page refresh karein, ya counter par batayein.');
+}
+
+if (!shop) { offline(); say('Dukaan ka QR code dobara scan karein.'); }
+else {
+  const peer = new Peer();
+  const timer = setTimeout(offline, 20000);
+  peer.on('error', offline);
+  peer.on('open', () => {
+    conn = peer.connect(shop, { reliable: true });
+    conn.on('open', () => {
+      clearTimeout(timer);
+      $('send').disabled = false;
+      $('send').textContent = 'File bhejein';
+      say('');
+    });
+    conn.on('data', m => { if (m.type === 'got' && waiting) waiting(); });
+    conn.on('close', offline);
+  });
+}
+
+$('send').onclick = async () => {
+  const list = [...$('files').files];
+  if (!list.length) return say('Pehle file chunein.');
+  const bad = list.find(f => f.size > MAX || !f.size || !/\.(pdf|jpe?g|png)$/i.test(f.name));
+  if (bad) return say(bad.name + ': sirf PDF, JPG, PNG (25 MB tak).');
+  $('send').disabled = true;
+  $('bar').hidden = false;
+  try {
+    for (const [n, f] of list.entries()) {
+      say(`File ${n + 1}/${list.length} ja rahi hai. Screen band na karein.`);
+      const buf = await f.arrayBuffer();
+      const total = Math.ceil(buf.byteLength / CHUNK);
+      const id = Date.now() + '-' + n;
+      const done = new Promise((ok, fail) => {
+        waiting = ok;
+        conn.once('close', fail);
+      });
+      conn.send({ type: 'start', id, name: f.name, who: $('who').value, size: f.size, total });
+      for (let i = 0; i < total; i++) {
+        while (conn.dataChannel.bufferedAmount > 1e6) {
+          if (!conn.open) throw new Error('closed');
+          await sleep(20);
+        }
+        conn.send({ type: 'chunk', id, i, data: buf.slice(i * CHUNK, (i + 1) * CHUNK) });
+        $('bar').value = (i + 1) / total;
+      }
+      await done;
+    }
+    say('✓ File dukaan tak pahunch gayi. Counter par apna naam batayein.');
+    $('files').value = '';
+    $('send').disabled = false;
+  } catch (e) { offline(); }
+};
+</script>
+</body></html>
